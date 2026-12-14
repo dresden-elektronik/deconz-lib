@@ -644,6 +644,18 @@ bool ZclAttribute::writeToStream(QDataStream &stream) const
     }
     break;
 
+    case ZclArray:
+    {
+        // value is in wire format: element type (1 byte), element count (2 bytes LE), elements
+        const QByteArray data = d->m_value.toByteArray();
+        if (data.size() >= 3)
+        {
+            stream.writeRawData(data.constData(), data.size());
+            ok = true;
+        }
+    }
+    break;
+
     default:
         ok = false;
         break;
