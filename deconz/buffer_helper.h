@@ -35,6 +35,9 @@ DECONZ_DLLSPEC const uint8_t * get_u8_le(const uint8_t *in, uint8_t *out);
 DECONZ_DLLSPEC const uint8_t * get_u16_le(const uint8_t *in, uint16_t *out);
 DECONZ_DLLSPEC const uint8_t * get_u32_le(const uint8_t *in, uint32_t *out);
 DECONZ_DLLSPEC const uint8_t * get_u64_le(const uint8_t *in, uint64_t *out);
+DECONZ_DLLSPEC uint8_t * put_u64_le_n(uint8_t *out, const uint64_t *in, unsigned nbytes);
+DECONZ_DLLSPEC const uint8_t * get_u64_le_n(const uint8_t *in, uint64_t *out, unsigned nbytes);
+DECONZ_DLLSPEC int64_t sign_extend_s64(uint64_t value, unsigned nbytes);
 
 #ifdef __cplusplus
 }

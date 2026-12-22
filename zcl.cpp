@@ -23,6 +23,7 @@
 #include <unistd.h>
 #endif
 #include "deconz/aps.h"
+#include "deconz/buffer_helper.h"
 #include "deconz/zcl.h"
 #include "deconz/dbg_trace.h"
 #include "deconz/util.h"
@@ -454,6 +455,36 @@ const std::vector<int> &ZclAttribute::valueNamePositions() const
     return d->m_valuePos;
 }
 
+static bool isNumericByteCount(int nbytes)
+{
+    return nbytes > 0 && nbytes <= 8;
+}
+
+static bool writeLittleEndian(QDataStream &stream, uint64_t value, int nbytes)
+{
+    uint8_t bytes[8];
+    if (!put_u64_le_n(bytes, &value, static_cast<unsigned>(nbytes)))
+    {
+        return false;
+    }
+    return stream.writeRawData(reinterpret_cast<const char*>(bytes), nbytes) == nbytes;
+}
+
+static bool readLittleEndian(QDataStream &stream, int nbytes, uint64_t *value)
+{
+    if (!isNumericByteCount(nbytes))
+    {
+        return false;
+    }
+    uint8_t bytes[8];
+    if (stream.readRawData(reinterpret_cast<char*>(bytes), nbytes) != nbytes)
+    {
+        return false;
+    }
+    get_u64_le_n(bytes, value, static_cast<unsigned>(nbytes));
+    return true;
+}
+
 /*!
     Writes the attribute in the specifications format to the stream.
 
@@ -476,43 +507,22 @@ bool ZclAttribute::writeToStream(QDataStream &stream) const
     case Zcl56BitBitMap:
     case Zcl64BitBitMap:
     {
-        quint64 tmp = bitmap();
         const ZclDataType &type = zclDataBase()->dataType(dataType());
-
-        if ((type.length() <= 0) || (type.length() > 64))
-        {
-            return false;
-        }
-
-        for (int i = 0; i < type.length(); i++)
-        {
-            stream << (quint8)(tmp & 0xff);
-            tmp >>= 8;
-        }
-
+        return writeLittleEndian(stream, bitmap(), type.length());
     }
-        return true;
 
+    case Zcl24BitData:
+    case Zcl40BitData:
+    case Zcl48BitData:
+    case Zcl56BitData:
     case Zcl24BitUint:
     case Zcl40BitUint:
     case Zcl48BitUint:
     case Zcl56BitUint:
     {
-        quint64 tmp = d->m_numericValue.u64;
         const ZclDataType &type = zclDataBase()->dataType(dataType());
-
-        if ((type.length() <= 0) || (type.length() > 64))
-        {
-            return false;
-        }
-
-        for (int i = 0; i < type.length(); i++)
-        {
-            stream << static_cast<quint8>(tmp & 0xff);
-            tmp >>= 8;
-        }
+        return writeLittleEndian(stream, d->m_numericValue.u64, type.length());
     }
-        return true;
 
     case ZclBoolean:
     case Zcl8BitData:
@@ -555,26 +565,9 @@ bool ZclAttribute::writeToStream(QDataStream &stream) const
     case Zcl48BitInt:
     case Zcl56BitInt:
     {
-        quint64 tmp = d->m_numericValue.s64 >= 0 ? d->m_numericValue.s64 : -d->m_numericValue.s64;
         const ZclDataType &type = zclDataBase()->dataType(dataType());
-
-        if ((type.length() <= 0) || (type.length() > 64))
-        {
-            return false;
-        }
-
-        for (int i = 0; i < type.length(); i++)
-        {
-            quint8 b = static_cast<quint8>(tmp & 0xff);
-            if (i == (type.length() - 1) && d->m_numericValue.s64 < 0)
-            {
-                b |= 0x80; // signed
-            }
-            stream << (b & 0xFF);
-            tmp >>= 8;
-        }
+        return writeLittleEndian(stream, static_cast<uint64_t>(d->m_numericValue.s64), type.length());
     }
-        return true;
 
     case ZclSingleFloat:
     {
@@ -941,17 +934,12 @@ bool ZclAttribute::readFromStream(QDataStream &stream)
     case Zcl48BitInt:
     case Zcl56BitInt:
     {
-        d->m_numericValue.s64 = 0;
-
-        if (type.length() > 8)
+        uint64_t raw;
+        if (!readLittleEndian(stream, type.length(), &raw))
         {
             return false;
         }
-
-        // TODO the signed bit 0x80 needs to be extracted and processes.
-        char bytes[8];
-        stream.readRawData(bytes, type.length());
-        memcpy(&d->m_numericValue.s64, bytes, type.length());
+        d->m_numericValue.s64 = sign_extend_s64(raw, type.length());
         d->m_value = qint64(d->m_numericValue.s64);
     }
         break;
@@ -1000,16 +988,10 @@ bool ZclAttribute::readFromStream(QDataStream &stream)
     case Zcl56BitBitMap:
     case Zcl64BitBitMap:
     {
-        d->m_numericValue.u64 = 0;
-
-        if (type.length() > 8)
+        if (!readLittleEndian(stream, type.length(), &d->m_numericValue.u64))
         {
             return false;
         }
-
-        char bytes[8];
-        stream.readRawData(bytes, type.length());
-        memcpy(&d->m_numericValue.u64, bytes, type.length());
         setBitmap(d->m_numericValue.u64);
     }
     break;
@@ -1024,16 +1006,10 @@ bool ZclAttribute::readFromStream(QDataStream &stream)
     case Zcl48BitUint:
     case Zcl56BitUint:
     {
-        d->m_numericValue.u64 = 0;
-
-        if (type.length() > 8)
+        if (!readLittleEndian(stream, type.length(), &d->m_numericValue.u64))
         {
             return false;
         }
-
-        char bytes[8];
-        stream.readRawData(bytes, type.length());
-        memcpy(&d->m_numericValue.u64, bytes, type.length());
         d->m_value = quint64(d->m_numericValue.u64);
     }
     break;
@@ -1132,21 +1108,18 @@ bool ZclAttribute::writeReportableChangeToStream(QDataStream &stream) const
     case Zcl48BitUint:
     case Zcl56BitUint:
     {
-        quint64 tmp = reportableChange().u64;
         const ZclDataType &type = zclDataBase()->dataType(dataType());
-
-        if ((type.length() <= 0) || (type.length() > 64))
-        {
-            return false;
-        }
-
-        for (int i = 0; i < type.length(); i++)
-        {
-            stream << static_cast<quint8>(tmp & 0xff);
-            tmp >>= 8;
-        }
+        return writeLittleEndian(stream, reportableChange().u64, type.length());
     }
-        return true;
+
+    case Zcl24BitInt:
+    case Zcl40BitInt:
+    case Zcl48BitInt:
+    case Zcl56BitInt:
+    {
+        const ZclDataType &type = zclDataBase()->dataType(dataType());
+        return writeLittleEndian(stream, static_cast<uint64_t>(reportableChange().s64), type.length());
+    }
 
     default:
         ok = false;
@@ -1190,14 +1163,24 @@ bool ZclAttribute::readReportableChangeFromStream(QDataStream &stream)
     case Zcl48BitUint:
     case Zcl56BitUint:
     {
-        d->m_reportableChange.u64 = 0;
-
-        quint8 byte;
-        for (int i = 0; i < type.length(); i++)
+        if (!readLittleEndian(stream, type.length(), &d->m_reportableChange.u64))
         {
-            stream >> byte;
-            d->m_reportableChange.u64 |= byte << 8 * i;
+            return false;
         }
+    }
+    break;
+
+    case Zcl24BitInt:
+    case Zcl40BitInt:
+    case Zcl48BitInt:
+    case Zcl56BitInt:
+    {
+        uint64_t raw;
+        if (!readLittleEndian(stream, type.length(), &raw))
+        {
+            return false;
+        }
+        d->m_reportableChange.s64 = sign_extend_s64(raw, type.length());
     }
     break;
 
