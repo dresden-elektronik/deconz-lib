@@ -86,3 +86,58 @@ const uint8_t *get_u64_le(const uint8_t *in, uint64_t *out)
     *out |= (uint64_t)in[7] << 56ULL;
     return in + sizeof(*out);
 }
+
+static int is_valid_nbytes(unsigned nbytes)
+{
+    return nbytes > 0 && nbytes <= 8;
+}
+
+uint8_t *put_u64_le_n(uint8_t *out, const uint64_t *in, unsigned nbytes)
+{
+    unsigned i;
+
+    if (!is_valid_nbytes(nbytes))
+    {
+        return 0;
+    }
+
+    for (i = 0; i < nbytes; i++)
+    {
+        *out++ = (*in >> (i * 8)) & 0xFF;
+    }
+    return out;
+}
+
+const uint8_t *get_u64_le_n(const uint8_t *in, uint64_t *out, unsigned nbytes)
+{
+    unsigned i;
+
+    if (!is_valid_nbytes(nbytes))
+    {
+        return 0;
+    }
+
+    *out = 0;
+    for (i = 0; i < nbytes; i++)
+    {
+        *out |= (uint64_t)in[i] << (i * 8);
+    }
+    return in + nbytes;
+}
+
+int64_t sign_extend_s64(uint64_t value, unsigned nbytes)
+{
+    uint64_t sign_bit;
+
+    if (nbytes == 0 || nbytes >= 8)
+    {
+        return (int64_t)value;
+    }
+
+    sign_bit = 1ULL << (nbytes * 8 - 1);
+    if (value & sign_bit)
+    {
+        value |= ~((sign_bit << 1) - 1);
+    }
+    return (int64_t)value;
+}
