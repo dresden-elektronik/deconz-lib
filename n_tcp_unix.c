@@ -9,8 +9,9 @@
  */
 
 #include <unistd.h>
+#include <stdint.h>
 #include <arpa/inet.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -26,7 +27,7 @@
 
 int N_TcpInit(N_TcpSocket *tcp, int af)
 {
-    tcp->fd = 0;
+    tcp->fd = -1;
     tcp->addr.af = N_AF_UNKNOWN;
 
     if (af == N_AF_IPV4)
@@ -47,7 +48,7 @@ int N_TcpInit(N_TcpSocket *tcp, int af)
     tcp->fd = socket(af, SOCK_STREAM, 0);
     if (tcp->fd < 0)
     {
-        tcp->fd = 0;
+        tcp->fd = -1;
         tcp->addr.af = N_AF_UNKNOWN;
         return 0;
     }
@@ -71,7 +72,7 @@ int N_TcpConnect(N_TcpSocket *tcp, const char *host, unsigned short port)
     else if (tcp->addr.af == N_AF_IPV6) { hints.ai_family = AF_INET6; }
     else                                { return 0; }
 
-    if (tcp->fd == 0)
+    if (tcp->fd < 0)
         return 0;
 
     hints.ai_socktype = SOCK_STREAM;
@@ -94,10 +95,14 @@ int N_TcpConnect(N_TcpSocket *tcp, const char *host, unsigned short port)
         if (addrsz)
         {
             if (connect(tcp->fd, p->ai_addr, addrsz) == 0)
+            {
+                freeaddrinfo(res);
                 return 1;
+            }
         }
     }
 
+    freeaddrinfo(res);
     N_TcpClose(tcp);
     return 0;
 }
@@ -108,7 +113,7 @@ int N_TcpBind(N_TcpSocket *tcp, const N_Address *addr, unsigned short port)
     struct sockaddr_in addr4;
     struct sockaddr_in6 addr6;
 
-    if (tcp->fd == 0)
+    if (tcp->fd < 0)
     {
         return 0;
     }
@@ -130,9 +135,11 @@ int N_TcpBind(N_TcpSocket *tcp, const N_Address *addr, unsigned short port)
     {
         addr4.sin_family = AF_INET;
         addr4.sin_port   = htons(port);
-        addr4.sin_addr.s_addr = INADDR_ANY;
-
-        // TODO check addr.data if any address is set or specific
+        {
+            uint32_t ip = 0;
+            U_memcpy(&ip, addr->data, sizeof(ip));
+            addr4.sin_addr.s_addr = htonl(ip);
+        }
 
         if (bind(tcp->fd, (struct sockaddr *)&addr4, sizeof(addr4)) == 0)
         {
@@ -143,9 +150,21 @@ int N_TcpBind(N_TcpSocket *tcp, const N_Address *addr, unsigned short port)
     {
         addr6.sin6_family = AF_INET6;
         addr6.sin6_port   = htons(port);
-        addr6.sin6_addr   = in6addr_any;
-
-        // TODO check addr.data if any address is set or specific
+        {
+            int any = 1;
+            for (int i = 0; i < 16; i++)
+            {
+                if (addr->data[i] != 0)
+                {
+                    any = 0;
+                    break;
+                }
+            }
+            if (any)
+                addr6.sin6_addr = in6addr_any;
+            else
+                U_memcpy(&addr6.sin6_addr, addr->data, 16);
+        }
 
         if (bind(tcp->fd, (struct sockaddr *)&addr6, sizeof(addr6)) == 0)
         {
@@ -158,7 +177,7 @@ int N_TcpBind(N_TcpSocket *tcp, const N_Address *addr, unsigned short port)
 
 int N_TcpListen(N_TcpSocket *tcp, int backlog)
 {
-    if (tcp->fd && listen(tcp->fd, backlog) == 0)
+    if (tcp->fd >= 0 && listen(tcp->fd, backlog) == 0)
     {
         return 1;
     }
@@ -174,13 +193,13 @@ int N_TcpAccept(N_TcpSocket *tcp, N_TcpSocket *client)
 
     client->addr.af = N_AF_UNKNOWN;
 
-    if (tcp->fd == 0)
+    if (tcp->fd < 0)
         return 0;
 
     client->fd = accept(tcp->fd, (struct sockaddr*)&addr6, &addrlen);
     if (client->fd < 0)
     {
-        client->fd = 0;
+        client->fd = -1;
         return 0;
     }
 
@@ -209,10 +228,10 @@ int N_TcpAccept(N_TcpSocket *tcp, N_TcpSocket *client)
 
 int N_TcpClose(N_TcpSocket *tcp)
 {
-    if (tcp->fd)
+    if (tcp->fd >= 0)
     {
         close(tcp->fd);
-        tcp->fd = 0;
+        tcp->fd = -1;
         return 1;
     }
     return 0;
@@ -220,21 +239,20 @@ int N_TcpClose(N_TcpSocket *tcp)
 
 int N_TcpCanRead(N_TcpSocket *tcp)
 {
-    fd_set fds;
-    struct timeval tv;
+    struct pollfd pfd;
 
-    if (tcp->fd)
+    if (tcp->fd < 0)
     {
-        FD_ZERO(&fds);
-        FD_SET(tcp->fd, &fds);
+        return 0;
+    }
 
-        tv.tv_sec = 0;
-        tv.tv_usec = 0;
+    pfd.fd = tcp->fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
 
-        if (select(tcp->fd + 1, &fds, 0, 0, &tv) > 0)
-        {
-            return 1;
-        }
+    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)))
+    {
+        return 1;
     }
 
     return 0;
@@ -242,22 +260,22 @@ int N_TcpCanRead(N_TcpSocket *tcp)
 
 int N_TcpCanWrite(N_TcpSocket *tcp)
 {
-    fd_set fds;
-    struct timeval tv;
+    struct pollfd pfd;
 
-    if (tcp->fd)
+    if (tcp->fd < 0)
     {
-        FD_ZERO(&fds);
-        FD_SET(tcp->fd, &fds);
-
-        tv.tv_sec = 0;
-        tv.tv_usec = 0;
-
-        if (select(tcp->fd + 1, 0, &fds, 0, &tv) > 0)
-        {
-            return 1;
-        }
+        return 0;
     }
+
+    pfd.fd = tcp->fd;
+    pfd.events = POLLOUT;
+    pfd.revents = 0;
+
+    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLOUT | POLLHUP | POLLERR)))
+    {
+        return 1;
+    }
+
     return 0;
 }
 
@@ -272,7 +290,7 @@ int N_TcpRead(N_TcpSocket *tcp, void *buf, unsigned maxlen)
 
     U_ASSERT(maxlen <= 0x7FFFFFFF); /* positive int range */
 
-    if (tcp->fd)
+    if (tcp->fd >= 0)
     {
         for (;;)
         {
@@ -282,7 +300,7 @@ int N_TcpRead(N_TcpSocket *tcp, void *buf, unsigned maxlen)
                 if (errno == EINTR)
                     continue;
                 if (errno == EBADF)
-                    tcp->fd = 0;
+                    tcp->fd = -1;
             }
             break;
         }
@@ -300,7 +318,7 @@ int N_TcpWrite(N_TcpSocket *tcp, const void *buf, unsigned len)
     const char *data;
 
     pos = 0;
-    if (tcp->fd && len)
+    if (tcp->fd >= 0 && len)
     {
         pos = 0;
         data = buf;
@@ -324,10 +342,10 @@ int N_TcpWrite(N_TcpSocket *tcp, const void *buf, unsigned len)
                 }
                 else if (err == EBADF)
                 {
-                    tcp->fd = 0;
+                    tcp->fd = -1;
                 }
 
-                if (tcp->fd)
+                if (tcp->fd >= 0)
                 {
                     N_TcpClose(tcp);
                     U_ASSERT(0 && "unhandled errno");

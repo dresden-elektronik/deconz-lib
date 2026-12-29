@@ -9,6 +9,9 @@
  */
 
 #include <stddef.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 #include <openssl/bio.h>
 #include <openssl/ssl.h>
 
@@ -193,6 +196,11 @@ static int n_SslCreateSelfSignedCert(const char *key_file, const char *cert_file
     // Phase 4: Writing to PEM files
     // -----------------------------
     FILE *key_fp = fopen(key_file, "wb");
+    if (key_fp) {
+#ifndef _WIN32
+        chmod(key_file, 0600);
+#endif
+    }
     if (!key_fp) {
         libX509_free(cert);
         libEVP_PKEY_free(pkey);
@@ -442,6 +450,8 @@ connect_ok:
 err:
     if (clipriv->ssl)
         libSSL_free(clipriv->ssl);
+    if (clipriv->ctx)
+        libSSL_CTX_free(clipriv->ctx);
 
     U_memset(clipriv, 0, sizeof(*clipriv));
     N_TcpClose(&cli->tcp);
@@ -626,6 +636,8 @@ int N_SslHandshakeOpenSsl(N_SslSocket *sock)
 err:
     if (priv->ssl)
         libSSL_free(priv->ssl);
+    if (priv->ctx)
+        libSSL_CTX_free(priv->ctx);
 
     U_memset(priv, 0, sizeof(*priv));
     N_TcpClose(&sock->tcp);
@@ -744,6 +756,8 @@ int N_SslReadOpenSsl(N_SslSocket *sock, void *buf, unsigned len)
 err:
     if (priv->ssl)
         libSSL_free(priv->ssl);
+    if (priv->ctx)
+        libSSL_CTX_free(priv->ctx);
 
     U_memset(priv, 0, sizeof(*priv));
     N_TcpClose(&sock->tcp);
@@ -791,7 +805,14 @@ int N_SslCloseOpenSsl(N_SslSocket *sock)
     priv = (N_PrivOpenSsl*)&sock->_data[0];
 
     if (!priv->ssl)
+    {
+        if (priv->ctx)
+        {
+            libSSL_CTX_free(priv->ctx);
+            priv->ctx = 0;
+        }
         return 0;
+    }
 
     if (priv->flags & N_FLAG_HANDSHAKE_DONE)
     {
@@ -810,6 +831,8 @@ int N_SslCloseOpenSsl(N_SslSocket *sock)
 
     if (priv->ssl)
         libSSL_free(priv->ssl);
+    if (priv->ctx)
+        libSSL_CTX_free(priv->ctx);
 
     U_memset(priv, 0, sizeof(*priv));
     N_TcpClose(&sock->tcp);
