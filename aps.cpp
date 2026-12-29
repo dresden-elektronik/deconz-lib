@@ -9,6 +9,7 @@
  */
 
 #include <QDataStream>
+#include <QtGlobal>
 #include <array>
 #include "deconz/dbg_trace.h"
 #include "deconz/aps.h"
@@ -759,7 +760,8 @@ ApsDataIndicationPrivate::ApsDataIndicationPrivate(const ApsDataIndicationPrivat
     version = other.version;
     asduBuf = other.asduBuf;
 
-    asdu.setRawData(reinterpret_cast<char*>(asduBuf.data()), other.asdu.size());
+    const int asduSize = qMin(other.asdu.size(), int(asduBuf.size()));
+    asdu.setRawData(reinterpret_cast<char*>(asduBuf.data()), asduSize);
 }
 
 ApsDataIndicationPrivate &ApsDataIndicationPrivate::operator=(const ApsDataIndicationPrivate &other)
@@ -789,7 +791,8 @@ ApsDataIndicationPrivate &ApsDataIndicationPrivate::operator=(const ApsDataIndic
     version = other.version;
     asduBuf = other.asduBuf;
 
-    asdu.setRawData(reinterpret_cast<char*>(asduBuf.data()), other.asdu.size());
+    const int asduSize = qMin(other.asdu.size(), int(asduBuf.size()));
+    asdu.setRawData(reinterpret_cast<char*>(asduBuf.data()), asduSize);
     return *this;
 }
 
